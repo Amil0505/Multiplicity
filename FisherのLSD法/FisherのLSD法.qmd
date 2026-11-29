@@ -1,0 +1,276 @@
+---
+title: "FisherのLSD法:3群の場合と4群の場合"
+format:
+  html:
+    toc: true
+    toc-depth: 2
+    embed-resources: true
+---
+
+## \## 1. 3群の場合
+
+### 状況設定
+
+プラセボ群 vs A薬 vs B薬 の母平均を比較することを考えていきます。
+
+強い意味でのFWERの制御と弱い意味でのFWERの制御を確認するため、以下の2つのシナリオを検討していきます。
+
+①A薬もB薬も効果がない
+
+②A薬には効果があるが、B薬には効果がない
+
+理論的には、3群の場合のFisherのLSD法は強い意味でFWERを制御するためシナリオ①と②ともにFWERは制御されることが予想されます。
+
+### データの生成
+
+シナリオ①と②ともに、各群の例数は100例、シミュレーション回数は10,000回とします。
+
+#### シナリオ①：A薬もB薬も効果がない
+
+プラセボ、A薬、B薬すべて標準正規分布から生成(それぞれ独立)
+
+#### シナリオ②：A薬には効果があるが、B薬には効果がない
+
+プラセボ：標準正規分布から生成
+
+A薬：平均2, SD1の正規分布から生成
+
+B薬：標準正規分布から生成
+
+＊それぞれ独立に生成
+
+```{r}
+set.seed(12345)
+
+nsim        <- 10000  # シミュレーションの繰り返し回数
+n_per_group <- 100    # 各群のサンプルサイズ
+
+# 群の定義
+trt_levels <- c("Placebo", "A", "B")
+
+# 各シナリオの母平均(SDは全群1)
+# シナリオ①:A薬もB薬もプラセボと差なし
+# シナリオ②:A薬のみ効果あり、B薬は効果なし
+mu_list <- list(
+  Scenario1 = c(Placebo = 0, A = 0,   B = 0),
+  Scenario2 = c(Placebo = 0, A = 2, B = 0)  # A薬の効果量2
+)
+
+sd_common <- 1
+
+# データ生成関数
+gen_scenario <- function(mu, scenario_name) {
+  do.call(
+    rbind,
+    lapply(1:nsim, function(i) {
+      data.frame(
+        SCENARIO = scenario_name,
+        SIMID    = i,
+        USUBJID  = 1:(length(trt_levels) * n_per_group),
+        TRT      = factor(rep(trt_levels, each = n_per_group),
+                          levels = trt_levels),
+        Y        = rnorm(length(trt_levels) * n_per_group,
+                         mean = rep(mu, each = n_per_group),
+                         sd   = sd_common)
+      )
+    })
+  )
+}
+
+sim_data1 <- gen_scenario(mu_list$Scenario1, "Scenario1")
+sim_data2 <- gen_scenario(mu_list$Scenario2, "Scenario2")
+
+head(sim_data1)
+head(sim_data2)
+
+# 確認:群ごとの平均
+aggregate(Y ~ TRT, data = sim_data1, FUN = mean)
+aggregate(Y ~ TRT, data = sim_data2, FUN = mean)
+```
+
+### FisherのLSD法の実行
+
+手順
+
+①まずはじめに、両側有意水準5%の分散分析(F検定)により、3群の母平均がすべて等しいかを検定
+
+②分散分析で有意となった場合、プラセボ vs A薬・プラセボ vs B薬 に対してそれぞれ両側有意水準5%のStudentのt検定を実施
+
+```{r}
+# Fisher's LSD法によるFWER評価
+run_lsd_student <- function(dat, alpha = 0.05) {
+  sims <- split(dat, dat$SIMID)
+  res <- sapply(sims, function(d) {
+    # ステップ1:全体のF検定
+    p_overall <- anova(lm(Y ~ TRT, data = d))$`Pr(>F)`[1]
+    if (p_overall >= alpha) return(c(A = 0, B = 0))  # 棄却なし
+
+    # ステップ2:各対比較(2群のデータのみ、等分散を仮定したStudentのt検定)
+    y_pbo <- d$Y[d$TRT == "Placebo"]
+    y_A   <- d$Y[d$TRT == "A"]
+    y_B   <- d$Y[d$TRT == "B"]
+
+    p_A <- t.test(y_A, y_pbo, var.equal = TRUE)$p.value
+    p_B <- t.test(y_B, y_pbo, var.equal = TRUE)$p.value
+
+    c(A = as.numeric(p_A < alpha), B = as.numeric(p_B < alpha))
+  })
+  res  # 行:A vs Placebo, B vs Placebo / 列:シミュレーション
+}
+```
+
+#### シナリオ①：A薬もB薬も効果がない
+
+```{r}
+res1  <- run_lsd_student(sim_data1)
+FWER1 <- mean(colSums(res1) > 0)
+cat("Scenario1 FWER:", FWER1, "\n")
+```
+
+FWERが0.05以下に制御されていることがわかります。
+
+#### シナリオ②：A薬には効果があるが、B薬には効果がない
+
+```{r}
+res2  <- run_lsd_student(sim_data2)
+FWER2 <- mean(res2["B", ] == 1)
+cat("Scenario2 FWER:", FWER2, "\n")
+```
+
+おそらくシミュレーション回数が足りていないことが原因で少しインフレしていますが、FWERが0.05付近になっていることがわかります。
+
+## \## 2. 4群の場合
+
+### 状況設定
+
+プラセボ群 vs A薬 vs B薬 vs C薬 の母平均を比較することを考えていきます。
+
+強い意味でのFWERの制御と弱い意味でのFWERの制御を確認するため、以下の2つのシナリオを検討していきます。
+
+①A薬もB薬もC薬も効果がない(弱い意味での制御の確認)
+
+②A薬には効果があるが、B薬とC薬には効果がない(強い意味での制御の確認)
+
+理論的には、4群以上の場合のFisherのLSD法は弱い意味でFWERを制御するためシナリオ①ではFWERは制御され、シナリオ②ではFWERがインフレすることが予想されます。
+
+### データの生成
+
+シナリオ①と②ともに、各群の例数は100例、シミュレーション回数は10,000回とします。
+
+#### シナリオ①：A薬もB薬もC薬も効果がない
+
+プラセボ、A薬、B薬、C薬すべて標準正規分布から生成(それぞれ独立)
+
+#### シナリオ②：A薬には効果があるが、B薬とC薬には効果がない
+
+プラセボ：標準正規分布から生成
+
+A薬：平均2, SD1の正規分布から生成
+
+B薬：標準正規分布から生成
+
+C薬：標準正規分布から生成
+
+＊それぞれ独立に生成
+
+```{r}
+set.seed(12345)
+
+nsim        <- 10000  # シミュレーションの繰り返し回数
+n_per_group <- 100    # 各群のサンプルサイズ
+alpha       <- 0.05
+
+trt_levels <- c("Placebo", "A", "B", "C")
+sd_common  <- 1
+
+# 各シナリオの母平均
+mu_list <- list(
+  Scenario1 = c(Placebo = 0, A = 0, B = 0, C = 0),  # 全体帰無仮説が真(弱い意味)
+  Scenario2 = c(Placebo = 0, A = 2, B = 0, C = 0)   # A薬のみ効果あり(強い意味)
+)
+
+# データ生成関数
+gen_scenario <- function(mu, scenario_name) {
+  do.call(
+    rbind,
+    lapply(1:nsim, function(i) {
+      data.frame(
+        SCENARIO = scenario_name,
+        SIMID    = i,
+        USUBJID  = 1:(length(trt_levels) * n_per_group),
+        TRT      = factor(rep(trt_levels, each = n_per_group),
+                          levels = trt_levels),
+        Y        = rnorm(length(trt_levels) * n_per_group,
+                         mean = rep(mu, each = n_per_group),
+                         sd   = sd_common)
+      )
+    })
+  )
+}
+
+sim_data1 <- gen_scenario(mu_list$Scenario1, "Scenario1")
+sim_data2 <- gen_scenario(mu_list$Scenario2, "Scenario2")
+
+# 確認:群ごとの平均
+aggregate(Y ~ TRT, data = sim_data1, FUN = mean)
+aggregate(Y ~ TRT, data = sim_data2, FUN = mean)
+```
+
+### FisherのLSD法の実行
+
+手順
+
+①まずはじめに、両側有意水準5%の分散分析(F検定)により、4群の母平均がすべて等しいかを検定
+
+②分散分析で有意となった場合、プラセボ vs A薬・プラセボ vs B薬・プラセボ vs C薬 に対してそれぞれ両側有意水準5%のStudentのt検定を実施
+
+```{r}
+# Fisher's LSD法(対比較に2標本Studentのt検定を使用)
+# 比較はプラセボ対各薬の3通りのみ
+drugs <- c("A", "B", "C")
+
+run_lsd_student <- function(dat, alpha = 0.05) {
+  sims <- split(dat, dat$SIMID)
+  res <- sapply(sims, function(d) {
+    # ステップ1:全体のF検定
+    p_overall <- anova(lm(Y ~ TRT, data = d))$`Pr(>F)`[1]
+    if (p_overall >= alpha) {
+      out <- rep(0, length(drugs))
+      names(out) <- drugs
+      return(out)  # 棄却なし
+    }
+
+    # ステップ2:プラセボ対各薬、等分散を仮定したStudentのt検定
+    y_pbo <- d$Y[d$TRT == "Placebo"]
+    out <- sapply(drugs, function(g) {
+      y_g <- d$Y[d$TRT == g]
+      as.numeric(t.test(y_g, y_pbo, var.equal = TRUE)$p.value < alpha)
+    })
+    names(out) <- drugs
+    out
+  })
+  res  # 行:A, B, C vs Placebo / 列:シミュレーション(1=棄却, 0=棄却せず)
+}
+```
+
+#### シナリオ①：A薬もB薬もC薬も効果がない
+
+```{r}
+res1  <- run_lsd_student(sim_data1)
+FWER1 <- mean(colSums(res1) > 0)
+cat("Scenario1 FWER:", FWER1, "\n")
+```
+
+FWERが0.05以下に制御されていることがわかります。
+
+#### シナリオ②：A薬には効果があるが、B薬とC薬には効果がない
+
+```{r}
+res2  <- run_lsd_student(sim_data2)
+FWER2 <- mean(colSums(res2[c("B", "C"), , drop = FALSE]) > 0)
+cat("Scenario2 FWER:", FWER2, "\n")
+```
+
+FWERが規定した0.05を超えていることがわかります。
+
+上記の結果から、4群のFisherのLSD法はFWERを強い意味で制御はできないことが確認できました。

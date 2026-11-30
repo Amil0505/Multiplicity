@@ -1,0 +1,135 @@
+---
+title: "Holm法:プラセボ vs 10 mg、プラセボ vs 20 mg の場合のFWER"
+format:
+  html:
+    toc: true
+    toc-depth: 2
+    embed-resources: true
+---
+
+本稿ではHolmの方法がFWERを制御できることを簡単な状況のシミュレーションで確認していきます。
+
+## 1. 状況設定
+
+各群160例のプラセボ vs 10mg vs 20mg 群の試験を想定し、「プラセボ vs 10mg」「プラセボ vs 20mg」の2つの対比較に対して、Holm法で多重性を調整した場合のFWERを確認していきます
+
+強い意味でのFWERの制御と弱い意味でのFWERの制御を確認するため、以下の2つのシナリオを検討していきます。
+
+①10mgも20mgも効果がない(すべての帰無仮説が真)
+
+②20mgのみ効果がある(一部の帰無仮説が真)
+
+理論的には、Holm法は閉検定手順に基づくため、シナリオ①と②ともにFWERが0.05以下に制御されることが予想されます。
+
+ここでは、単純化のためstudentのt検定でそれぞれの検定を実施し、全体の有意水準は両側5%とします。
+
+なお、Holm法が実際に使用されている試験として、トリンテリックスの国内第三相試験などがあります。
+
+## 2. Holm法の手順
+
+①2つの帰無仮説に対するp値を小さい順に並べ替えます。
+
+②小さいほうのp値に対して、0.025未満であれば帰無仮説を棄却し、③へ進みます。
+
+0.025以上であれば検定手順を終了します。
+
+③大きいほうのp値に対して、0.05未満であれば帰無仮説を棄却します。
+
+上記手順が閉検定手順に含まれることや検定手順をショートカットしている部分の説明は土居先生や坂巻先生の参考文献をご一読いただければと思います。
+
+## 3. データの生成
+
+シナリオ①と②ともに、各群の例数は160例、シミュレーション回数は10,000回とします。
+
+```{r}
+set.seed(12345)
+
+nsim        <- 10000  # シミュレーションの繰り返し回数
+n_per_group <- 160    # 各群のサンプルサイズ
+alpha       <- 0.05
+
+# 群の定義
+trt_levels <- c("Placebo", "10mg", "20mg")
+
+# 各シナリオの母平均(SDは全群1)
+# シナリオ①:10 mgも20 mgもプラセボと差なし
+# シナリオ②:20 mgのみ効果あり(効果量0.5)、10 mgは効果なし
+mu_list <- list(
+  Scenario1 = c(Placebo = 0, `10mg` = 0, `20mg` = 0),
+  Scenario2 = c(Placebo = 0, `10mg` = 0, `20mg` = 0.5)
+)
+
+sd_common <- 1
+
+# データ生成関数
+gen_scenario <- function(mu, scenario_name) {
+  do.call(
+    rbind,
+    lapply(1:nsim, function(i) {
+      data.frame(
+        SCENARIO = scenario_name,
+        SIMID    = i,
+        USUBJID  = 1:(length(trt_levels) * n_per_group),
+        TRT      = factor(rep(trt_levels, each = n_per_group),
+                          levels = trt_levels),
+        Y        = rnorm(length(trt_levels) * n_per_group,
+                         mean = rep(mu, each = n_per_group),
+                         sd   = sd_common)
+      )
+    })
+  )
+}
+
+sim_data1 <- gen_scenario(mu_list$Scenario1, "Scenario1")
+sim_data2 <- gen_scenario(mu_list$Scenario2, "Scenario2")
+
+head(sim_data1)
+head(sim_data2)
+
+# 確認:群ごとの平均
+aggregate(Y ~ TRT, data = sim_data1, FUN = mean)
+aggregate(Y ~ TRT, data = sim_data2, FUN = mean)
+```
+
+## 4. Holmの方法の実行
+
+```{r}
+doses <- c("10mg", "20mg")
+
+run_holm_student <- function(dat, alpha = 0.05) {
+  sims <- split(dat, dat$SIMID)
+  res <- sapply(sims, function(d) {
+    y_pbo <- d$Y[d$TRT == "Placebo"]
+
+    # ステップ1:プラセボ対各用量、Studentのt検定
+    p_raw <- sapply(doses, function(g) {
+      y_g <- d$Y[d$TRT == g]
+      t.test(y_g, y_pbo, var.equal = TRUE)$p.value
+    })
+
+    # ステップ2:Holm法による多重性調整
+    p_holm <- p.adjust(p_raw, method = "holm")
+
+    as.numeric(p_holm < alpha)  # 1 = 棄却, 0 = 棄却せず
+  })
+  rownames(res) <- doses
+  res  # 行:10mg, 20mg vs Placebo / 列:シミュレーション
+}
+```
+
+### シナリオ①10mg, 20mgどちらも効果がない状況
+
+```{r}
+res1  <- run_holm_student(sim_data1)
+FWER1 <- mean(colSums(res1) > 0)
+cat("Scenario1 FWER:", FWER1, "\n")
+```
+
+### シナリオ②20mgのみ効果がある状況
+```{r}
+res2  <- run_holm_student(sim_data2)
+FWER2 <- mean(res2["10mg", ] == 1)
+cat("Scenario2 FWER:", FWER2, "\n")
+```
+
+上記結果より、一部の帰無仮説が真であるシナリオ②の状況でもFWERが5%以下におさまっているため、本シミュレーションの状況ではHolm方法でFWERを制御できることが確認できました

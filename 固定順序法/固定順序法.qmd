@@ -1,0 +1,146 @@
+---
+title: "固定順序法:プラセボ vs 10 mg、プラセボ vs 20 mg の場合のFWER"
+format:
+  html:
+    toc: true
+    toc-depth: 2
+    embed-resources: true
+---
+
+本稿では固定順序法がFWERを制御できることを簡単な状況のシミュレーションで確認していきます。
+
+## 1. 状況設定
+
+各群160例のプラセボ vs 10mg vs 20mg 群の試験を想定し、優先順位 ①プラセボ vs 20mg、②プラセボ vs 10mg の比較に対して、固定順序法で多重性を調整した場合のFWERを確認していきます
+
+強い意味でのFWERの制御と弱い意味でのFWERの制御を確認するため、以下の2つのシナリオを検討していきます。
+
+①10mgも20mgも効果がない(すべての帰無仮説が真)
+
+②20mgのみ効果がある(一部の帰無仮説が真)
+
+理論的には、固定順序法は閉検定手順に基づくため、シナリオ①と②ともにFWERが0.05以下に制御されることが予想されます。
+
+ここでは、単純化のためstudentのt検定でそれぞれの検定を実施し、全体の有意水準は両側5%とします。
+
+なお、固定順序法が実際に使用されている試験として、ビルダグリプチンの用量設定試験などがあります。
+
+## 2. 固定順序法の手順
+
+①優先順位の最も高い仮説に対して有意水準0.05で検定を行い、棄却されれば②へ進みます。 棄却されなければ検定手順を終了します。
+
+②次に優先順位の高い仮説に対して有意水準0.05で検定を行います
+
+上記手順が閉検定手順に含まれることや検定手順をショートカットしている部分の説明は土居先生や坂巻先生の参考文献をご一読いただければと思います。
+
+## 3. データの生成
+
+シナリオ①と②ともに、各群の例数は160例、シミュレーション回数は10,000回とします。
+
+```{r}
+set.seed(12345)
+
+nsim        <- 10000  # シミュレーションの繰り返し回数
+n_per_group <- 160    # 各群のサンプルサイズ
+alpha       <- 0.05
+
+# 群の定義
+trt_levels <- c("Placebo", "10mg", "20mg")
+
+# 各シナリオの母平均(SDは全群1)
+# シナリオ①:10 mgも20 mgもプラセボと差なし
+# シナリオ②:20 mgのみ効果あり(効果量0.5)、10 mgは効果なし
+mu_list <- list(
+  Scenario1 = c(Placebo = 0, `10mg` = 0, `20mg` = 0),
+  Scenario2 = c(Placebo = 0, `10mg` = 0, `20mg` = 0.5)
+)
+
+sd_common <- 1
+
+# データ生成関数
+gen_scenario <- function(mu, scenario_name) {
+  do.call(
+    rbind,
+    lapply(1:nsim, function(i) {
+      data.frame(
+        SCENARIO = scenario_name,
+        SIMID    = i,
+        USUBJID  = 1:(length(trt_levels) * n_per_group),
+        TRT      = factor(rep(trt_levels, each = n_per_group),
+                          levels = trt_levels),
+        Y        = rnorm(length(trt_levels) * n_per_group,
+                         mean = rep(mu, each = n_per_group),
+                         sd   = sd_common)
+      )
+    })
+  )
+}
+
+sim_data1 <- gen_scenario(mu_list$Scenario1, "Scenario1")
+sim_data2 <- gen_scenario(mu_list$Scenario2, "Scenario2")
+
+head(sim_data1)
+head(sim_data2)
+
+# 確認:群ごとの平均
+aggregate(Y ~ TRT, data = sim_data1, FUN = mean)
+aggregate(Y ~ TRT, data = sim_data2, FUN = mean)
+```
+
+## 4. 固定順序法法の実行
+
+```{r}
+doses <- c("10mg", "20mg")
+
+# 検定順序(先に検定する用量から並べる)
+test_order <- c("20mg", "10mg")
+
+run_fixed_sequence_student <- function(dat, alpha = 0.05, order = test_order) {
+  sims <- split(dat, dat$SIMID)
+  res <- sapply(sims, function(d) {
+    y_pbo <- d$Y[d$TRT == "Placebo"]
+
+    # ステップ1:プラセボ対各用量、Studentのt検定(順序どおりに計算)
+    p_raw <- sapply(order, function(g) {
+      y_g <- d$Y[d$TRT == g]
+      t.test(y_g, y_pbo, var.equal = TRUE)$p.value
+    })
+
+    # ステップ2:固定順序法
+    # 各仮説を alpha(調整なし)で順に検定し、棄却できなかった時点で以降はすべて棄却しない
+    reject <- logical(length(order))
+    for (i in seq_along(order)) {
+      if (p_raw[i] < alpha) {
+        reject[i] <- TRUE
+      } else {
+        break
+      }
+    }
+
+    # doses の並び(10mg, 20mg)に戻して返す
+    out <- as.numeric(reject)
+    names(out) <- order
+    out[doses]  # 1 = 棄却, 0 = 棄却せず
+  })
+  rownames(res) <- doses
+  res  # 行:10mg, 20mg vs Placebo / 列:シミュレーション
+}
+```
+
+### シナリオ①10mg, 20mgどちらも効果がない状況
+
+```{r}
+res1  <- run_fixed_sequence_student(sim_data1)
+FWER1 <- mean(colSums(res1) > 0)
+cat("Scenario1 FWER:", FWER1, "\n")
+```
+
+### シナリオ②20mgのみ効果がある状況
+
+```{r}
+res2  <- run_fixed_sequence_student(sim_data2)
+FWER2 <- mean(res2["10mg", ] == 1)
+cat("Scenario2 FWER:", FWER2, "\n")
+```
+
+上記結果より、一部の帰無仮説が真であるシナリオ②の状況でもFWERが5%以下におさまっているため、本シミュレーションの状況では固定順序法でFWERを制御できることが確認できました
